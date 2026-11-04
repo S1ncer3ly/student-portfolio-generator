@@ -188,6 +188,7 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
                 drive_service = get_drive_service(client_config)
 
             logs.append(f"📤 {name}: Uploading to Drive...")
+            # 1. Find the target folder
             query = f"name = 'Finished_PPTs' and '{folder_id}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
             results = drive_service.files().list(q=query, fields="files(id)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute()
             files = results.get('files', [])
@@ -198,11 +199,16 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
                 output_folder_id = create_drive_folder(drive_service, "Finished_PPTs", folder_id)
 
             if output_folder_id:
-            # Ensure num_weeks is an integer for the comparison
+                # Remove existing files with the same name to avoid duplicates
+                # Note: delete_file_by_name is imported from core.utils.google_drive
+                delete_file_by_name(drive_service, output_folder_id, filename)
+
+                # Ensure num_weeks is an integer for the comparison
                 try:
                     n_weeks = int(num_weeks)
                 except (ValueError, TypeError):
                     n_weeks = num_weeks
+
 
             # --- VIDEO PRODUCTION & DESIGN STUDIO SPECIAL HANDLING ---
             if n_weeks in [4, 5]:
