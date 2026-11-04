@@ -234,9 +234,11 @@ def delete_file_by_name(service, folder_id, file_name):
     Returns (True, None) on success or if files are already gone.
     """
     try:
-        # Use 'contains' instead of '=' for better matching with shared files
-        # Also ensure we search for the exact filename including extension
-        query = f"'{folder_id}' in parents and name contains '{file_name}' and trashed = false"
+        # Remove extension for search if it's a converted Google Slide
+        search_name = file_name.replace('.pptx', '')
+
+        # Search for files that match the base name (covers both .pptx and converted Slides)
+        query = f"'{folder_id}' in parents and name contains '{search_name}' and trashed = false"
         results = service.files().list(
             q=query,
             fields="files(id, name)",
@@ -248,19 +250,65 @@ def delete_file_by_name(service, folder_id, file_name):
         if not files:
             return True, None
 
-        deleted_count = 0
         for file in files:
-            # Verify it's an exact match before deleting to avoid deleting similar names
-            if file['name'] == file_name:
+            # Delete if it's exactly the .pptx or exactly the converted Slides name
+            if file['name'] == file_name or file['name'] == search_name:
                 try:
                     service.files().delete(fileId=file['id'], supportsAllDrives=True).execute()
-                    deleted_count += 1
                 except Exception as e:
                     if "404" not in str(e) and "notFound" not in str(e):
-                        continue # Skip 404s, but keep going for other matches
+                        continue
 
         return True, None
     except Exception as e:
         if "404" in str(e) or "notFound" in str(e):
             return True, None
         return False, str(e)
+
+def clear_drive_folder(service, folder_id):
+    """
+    Deletes all files inside a specific Google Drive folder.
+    """
+    try:
+        # Use a broader query to ensure we catch everything including converted files
+        query = f"'{folder_id}' in parents and trashed = false"
+        results = service.files().list(
+            q=query,
+            fields="nextPageToken, files(id, name)",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True
+        ).execute()
+
+        files = results.get('files', [])
+        next_page_token = results.get('nextPageToken')
+
+        # Process first page
+        for file in files:
+            try:
+                # Instead of permanent delete, we move to trash.
+                # For files in Shared Drives, we must use update with trashed: True.
+                service.files().update(fileId=file['id'], body={'trashed': True}, supportsAllDrives=True).execute()
+            except Exception:
+                pass
+
+        # Process subsequent pages if they exist
+        while next_page_token:
+            results = service.files().list(
+                q=query,
+                pageToken=next_page_token,
+                fields="nextPageToken, files(id, name)",
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True
+            ).execute()
+            files = results.get('files', [])
+            next_page_token = results.get('nextPageToken')
+            for file in files:
+                try:
+                    service.files().update(fileId=file['id'], body={'trashed': True}, supportsAllDrives=True).execute()
+                except Exception:
+                    pass
+
+        return True
+    except Exception as e:
+        st.error(f"Error clearing folder: {e}")
+        return False
