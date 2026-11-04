@@ -214,8 +214,8 @@ def render_photo_check(root_path, folder_id, api_key, drive_service, uploaded_da
         st.session_state.photo_check_results = None
 
     if st.button("🔍 Scan Folders for Photos"):
-        if (not root_path and not folder_id) or uploaded_data is None or dataframe is None:
-            st.warning("Please provide the Root Folder Path or Google Drive ID and upload a valid Student List first!")
+        if (not root_path and not folder_id) or dataframe is None:
+            st.warning("Please provide the Root Folder Path or Google Drive ID and import a valid Student List first!")
         elif folder_id and not api_key and not drive_service:
             st.warning("Please provide your Google API Key or authenticate via OAuth!")
         else:

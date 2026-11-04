@@ -1,10 +1,12 @@
 import streamlit as st
 import os
+import pandas as pd
 
 from core.config import GLOBAL_THEME_DEFAULT, PAGE_ICON, PAGE_TITLE
 from core.data_import import render_data_import
 from core.photo_checker import render_photo_check
 from core.presentation_generator import render_generation
+from core.theme_manager import load_themes, save_themes
 
 
 def render_sidebar():
@@ -70,8 +72,24 @@ def render_sidebar():
         num_weeks = st.radio("Studio", options=list(num_weeks_options.keys()), format_func=lambda x: num_weeks_options[x], index=0)
         save_destination = st.radio("Save Final PPTs to:", ["Local Computer", "Google Drive"], index=0)
 
-        global_theme = st.text_input("Global Theme Name", value=GLOBAL_THEME_DEFAULT)
+        global_theme = GLOBAL_THEME_DEFAULT
         uploaded_template = st.file_uploader("Upload PPTX Template", type="pptx")
+        st.divider()
+
+        with st.expander("🎨 Theme Management"):
+            st.write("Map classes to themes")
+            current_themes = load_themes()
+            # Use a data editor for easy mapping updates
+            theme_df = pd.DataFrame(list(current_themes.items()), columns=["Class", "Theme"])
+            edited_theme_df = st.data_editor(theme_df, num_rows="dynamic", key="theme_editor")
+
+            if st.button("💾 Save Theme Mappings"):
+                updated_themes = {row["Class"]: row["Theme"] for _, row in edited_theme_df.iterrows()}
+                if save_themes(updated_themes):
+                    st.success("Themes saved successfully!")
+                else:
+                    st.error("Failed to save themes.")
+
         st.divider()
         st.warning("⚠️ **Strict Naming Required:** Photos must be named exactly `STUDENT NAME_W1.heic`, `.jpg`, `.jpeg`, or `.png` etc.")
     return root_path, folder_id, api_key, drive_service, save_destination, global_theme, uploaded_template, num_weeks
@@ -80,7 +98,6 @@ def render_sidebar():
 def main():
     st.set_page_config(page_title=PAGE_TITLE, page_icon=PAGE_ICON, layout="wide")
     st.title("🎓 Student Portfolio Generator")
-    st.success("🚀 FIXED COORDINATE MODE ACTIVE - Photos will now stay in place!")
     st.markdown("Automate your student presentations. **Strict Naming Mode Enabled.**")
 
     root_path, folder_id, api_key, drive_service, save_destination, global_theme, uploaded_template, num_weeks = render_sidebar()

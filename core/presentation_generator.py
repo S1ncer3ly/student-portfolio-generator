@@ -19,7 +19,7 @@ from core.utils.google_drive import (
     delete_file_by_name,
     clear_drive_folder
 )
-from core.utils.google_slides import get_slides_service, insert_video_at_placeholder, insert_video_at_fixed_coords
+from core.theme_manager import get_theme_for_class
 
 def remove_photo_placeholders(slide):
     for shape in list(slide.shapes):
@@ -84,10 +84,24 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
         presentation = Presentation(template_path)
         student_class = str(row[mapping["class"]])
         section = str(row[mapping["section"]])
+
+        # Theme mapping:
+        # 1. Check if a specific theme is provided in the data column
+        # 2. Otherwise, lookup theme based on class from theme_manager
+        # 3. Fallback to global_theme
         theme_column = mapping["theme"]
-        theme = str(row[theme_column]) if theme_column and pd.notna(row[theme_column]) else global_theme
+        if theme_column and pd.notna(row[theme_column]):
+            theme = str(row[theme_column])
+            logs.append(f"ℹ️ {name}: Using theme from data column: {theme}")
+        else:
+            theme = get_theme_for_class(student_class)
+            logs.append(f"ℹ️ {name}: Class '{student_class}' looked up. Result: {theme}")
+            if theme == "Default_Theme":
+                theme = global_theme
+                logs.append(f"ℹ️ {name}: Falling back to global theme: {theme}")
 
         replacements = {"{{NAME}}": name, "{{CLASS}}": student_class, "{{SECTION}}": section, "{{THEME}}": theme}
+        logs.append(f"⚙️ {name}: Applying replacements: {replacements}")
         replace_text_recursive(presentation.slides[1].shapes, replacements)
 
         for week in range(1, num_weeks + 1):
@@ -293,9 +307,9 @@ def generate_presentations(root_path, folder_id, api_key, drive_service, save_de
         if folders:
             # Use the first one found
             final_output_folder_id = folders[0]['id']
-            st.info(f"Found existing folder (ID: {final_output_folder_id}). Clearing contents...")
-            clear_drive_folder(drive_service, final_output_folder_id)
-            st.success("✅ Existing folder cleared.")
+            st.info(f"Found existing folder (ID: {final_output_folder_id}).")
+            # Removed: clear_drive_folder(drive_service, final_output_folder_id)
+            st.success("✅ Folder linked successfully.")
         else:
             # Create a brand new one
             st.info("Creating new 'Finished_PPTs' folder...")
@@ -382,7 +396,7 @@ def render_generation(root_path, folder_id, api_key, drive_service, save_destina
         st.warning("Please upload a PPTX template first!")
         return
 
-    if uploaded_data is None or dataframe is None:
+    if dataframe is None:
         st.warning("Please import student data first!")
         return
 
@@ -390,11 +404,21 @@ def render_generation(root_path, folder_id, api_key, drive_service, save_destina
     with open(template_path, "wb") as f:
         f.write(uploaded_template.getbuffer())
 
-    if st.button("🚀 Generate Presentations"):
+    # --- Action Buttons Row ---
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        generate_btn = st.button("🚀 Generate Presentations", use_container_width=True)
+    with col2:
+        clean_btn = st.button("🧹 Clean Folder", use_container_width=True)
+    with col3:
+        stop_btn = st.button("🛑 Stop Generation", use_container_width=True)
+
+    if generate_btn:
         st.session_state.stop_generation = False
         generate_presentations(root_path, folder_id, api_key, drive_service, save_destination, template_path, dataframe, mapping, global_theme, num_weeks)
 
-    if st.button("🧹 Clean Folder"):
+    if clean_btn:
         if save_destination == "Google Drive":
             if not drive_service:
                 st.error("Drive service not authenticated. Please connect to Google Drive first.")
@@ -419,6 +443,6 @@ def render_generation(root_path, folder_id, api_key, drive_service, save_destina
             else:
                 st.warning("No local 'Finished_PPTs' folder found to clean.")
 
-    if st.button("🛑 Stop Generation"):
+    if stop_btn:
         st.session_state.stop_generation = True
         st.warning("Stopping generation... Please wait for current workers to finish.")
