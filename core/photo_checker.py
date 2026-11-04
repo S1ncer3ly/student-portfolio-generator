@@ -132,8 +132,6 @@ def scan_student_photos(root_path, folder_id, api_key, drive_service, dataframe,
 
                 if self_ref_found:
                     status["Self Reflection"] = "✅"
-                else:
-                    all_found = False
 
             status["Overall"] = "🟢" if all_found else "🟡"
             results.append(status)
@@ -202,8 +200,6 @@ def scan_student_photos(root_path, folder_id, api_key, drive_service, dataframe,
 
                 if self_ref_found:
                     status["Self Reflection"] = "✅"
-                else:
-                    all_found = False
 
             status["Overall"] = "🟢" if all_found else "🟡"
             results.append(status)
