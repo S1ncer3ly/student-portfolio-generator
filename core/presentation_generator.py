@@ -73,7 +73,6 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
         # Setup Drive Service if needed
         drive_service = None
         if folder_id:
-            # If we have a folder_id and no API key, we assume OAuth or Service Account is needed
             if not api_key:
                 try:
                     drive_service = get_drive_service(client_config)
@@ -98,7 +97,6 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
             slide = presentation.slides[slide_index - 1]
             remove_photo_placeholders(slide)
 
-            # Find the first available supported extension
             photo_filename = None
             for ext in ['.heic', '.jpg', '.jpeg', '.png']:
                 expected_filename = f"{name}_W{week}{ext}"
@@ -162,7 +160,6 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
                 elif ext in ['.jpg', '.jpeg']:
                     final_photo = photo_path
                 elif ext == '.png':
-                    # python-pptx supports PNG, we can use it directly
                     final_photo = photo_path
                 else:
                     logs.append(f"❌ {name} W{week}: Unsupported format {ext}")
@@ -188,7 +185,6 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
                 drive_service = get_drive_service(client_config)
 
             logs.append(f"📤 {name}: Uploading to Drive...")
-            # 1. Find the target folder
             query = f"name = 'Finished_PPTs' and '{folder_id}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
             results = drive_service.files().list(q=query, fields="files(id)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute()
             files = results.get('files', [])
@@ -199,183 +195,69 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
                 output_folder_id = create_drive_folder(drive_service, "Finished_PPTs", folder_id)
 
             if output_folder_id:
-                # Remove existing files with the same name to avoid duplicates
-                # Note: delete_file_by_name is imported from core.utils.google_drive
                 delete_file_by_name(drive_service, output_folder_id, filename)
 
-                # Ensure num_weeks is an integer for the comparison
                 try:
                     n_weeks = int(num_weeks)
                 except (ValueError, TypeError):
                     n_weeks = num_weeks
 
-
-            # --- VIDEO PRODUCTION & DESIGN STUDIO SPECIAL HANDLING ---
-            if n_weeks in [4, 5]:
-                logs.append(
-                    f"🎥 {name}: Processing special studio additions... "
-                    f"(num_weeks={n_weeks})"
-                )
+            if 'n_weeks' in locals() and n_weeks in [4, 5]:
+                logs.append(f"🎥 {name}: Processing special studio additions... (num_weeks={n_weeks})")
 
                 try:
-                    # Upload directly as Google Slides
-                    conv_success, conv_id = upload_as_google_slides(
-                        drive_service,
-                        temp_pptx,
-                        output_folder_id,
-                        filename
-                    )
+                    conv_success, conv_id = upload_as_google_slides(drive_service, temp_pptx, output_folder_id, filename)
 
                     if conv_success:
-                        logs.append(
-                            f"✅ {name}: Uploaded and converted to Google Slides "
-                            f"(ID: {conv_id})."
-                        )
-
+                        logs.append(f"✅ {name}: Uploaded and converted to Google Slides (ID: {conv_id}).")
                         slides_service = get_slides_service(drive_service)
 
-                        # --- Video 1: Week 5 ---
                         if n_weeks == 4:
-                            logs.append(
-                                f"🔍 {name}: Searching for video {name}_W5..."
-                            )
-
-                            video_id_w5 = find_video_file(
-                                drive_service,
-                                folder_id,
-                                name,
-                                pattern="_W5"
-                            )
+                            logs.append(f"🔍 {name}: Searching for video {name}_W5...")
+                            video_id_w5 = find_video_file(drive_service, folder_id, name, pattern="_W5")
 
                             if video_id_w5:
-                                logs.append(
-                                    f"✅ {name}: Found Week 5 video "
-                                    f"(ID: {video_id_w5}). "
-                                    f"Inserting into slide 7..."
-                                )
-
+                                logs.append(f"✅ {name}: Found Week 5 video (ID: {video_id_w5}). Inserting into slide 7...")
                                 slide_index_w5 = 7
                                 coords_w5 = COORD_MAP.get(slide_index_w5)
-
                                 if coords_w5:
-                                    success_ins, err_ins = (
-                                        insert_video_at_fixed_coords(
-                                            slides_service,
-                                            conv_id,
-                                            slide_index_w5 - 1,
-                                            video_id_w5,
-                                            coords_w5
-                                        )
-                                    )
-
+                                    success_ins, err_ins = insert_video_at_fixed_coords(slides_service, conv_id, slide_index_w5 - 1, video_id_w5, coords_w5)
                                     if success_ins:
-                                        logs.append(
-                                            f"✅ {name}: Week 5 video inserted "
-                                            f"into slide 7 successfully."
-                                        )
+                                        logs.append(f"✅ {name}: Week 5 video inserted into slide 7 successfully.")
                                     else:
-                                        logs.append(
-                                            f"❌ {name}: Failed to insert "
-                                            f"Week 5 video into slide 7. "
-                                            f"Error: {err_ins}"
-                                        )
+                                        logs.append(f"❌ {name}: Failed to insert Week 5 video into slide 7. Error: {err_ins}")
                                 else:
-                                    logs.append(
-                                        f"❌ {name}: Coordinates not found "
-                                        f"for slide 7 in COORD_MAP."
-                                    )
+                                    logs.append(f"❌ {name}: Coordinates not found for slide 7 in COORD_MAP.")
                             else:
-                                logs.append(
-                                    f"❌ {name}: Week 5 video file not found "
-                                    f"(Expected {name}_W5)."
-                                )
+                                logs.append(f"❌ {name}: Week 5 video file not found (Expected {name}_W5).")
 
-                        # --- Video 2: Self Reflection ---
-                        logs.append(
-                            f"🔍 {name}: Searching for self-reflection "
-                            f"video {name}_S1..."
-                        )
-
-                        video_id_s1 = find_video_file(
-                            drive_service,
-                            folder_id,
-                            name,
-                            pattern="_S1",
-                            folder_name_keywords=["Self Reflection"]
-                        )
+                        logs.append(f"🔍 {name}: Searching for self-reflection video {name}_S1...")
+                        video_id_s1 = find_video_file(drive_service, folder_id, name, pattern="_S1", folder_name_keywords=["Self Reflection"])
 
                         if video_id_s1:
-                            logs.append(
-                                f"✅ {name}: Found self-reflection video "
-                                f"(ID: {video_id_s1}). "
-                                f"Inserting into slide 8..."
-                            )
-
+                            logs.append(f"✅ {name}: Found self-reflection video (ID: {video_id_s1}). Inserting into slide 8...")
                             slide_index_s1 = 8
-
-                            coords_s1 = (
-                                2979000,
-                                1602300,
-                                12330000,
-                                7082400
-                            )
-
-                            success_ins_s1, err_ins_s1 = (
-                                insert_video_at_fixed_coords(
-                                    slides_service,
-                                    conv_id,
-                                    slide_index_s1 - 1,
-                                    video_id_s1,
-                                    coords_s1
-                                )
-                            )
-
+                            coords_s1 = (2979000, 1602300, 12330000, 7082400)
+                            success_ins_s1, err_ins_s1 = insert_video_at_fixed_coords(slides_service, conv_id, slide_index_s1 - 1, video_id_s1, coords_s1)
                             if success_ins_s1:
-                                logs.append(
-                                    f"✅ {name}: Self-reflection video "
-                                    f"inserted into slide 8 successfully."
-                                )
+                                logs.append(f"✅ {name}: Self-reflection video inserted into slide 8 successfully.")
                             else:
-                                logs.append(
-                                    f"❌ {name}: Failed to insert "
-                                    f"self-reflection video into slide 8. "
-                                    f"Error: {err_ins_s1}"
-                                )
+                                logs.append(f"❌ {name}: Failed to insert self-reflection video into slide 8. Error: {err_ins_s1}")
                         else:
-                            logs.append(
-                                f"❌ {name}: Self-reflection video file "
-                                f"not found in 'Self Reflection' folder "
-                                f"(Expected {name}_S1)."
-                            )
+                            logs.append(f"❌ {name}: Self-reflection video file not found in 'Self Reflection' folder (Expected {name}_S1).")
 
                     else:
-                        logs.append(
-                            f"❌ {name}: Failed to upload as Google Slides."
-                        )
+                        logs.append(f"❌ {name}: Failed to upload as Google Slides.")
 
                 except Exception as ve:
-                    logs.append(
-                        f"💥 {name}: Video insertion error - {ve}"
-                    )
+                    logs.append(f"💥 {name}: Video insertion error - {ve}")
 
             else:
-                # Normal handling for other studios:
-                # upload raw .pptx
-                success, err = upload_drive_file(
-                    drive_service,
-                    temp_pptx,
-                    output_folder_id,
-                    filename
-                )
-
+                success, err = upload_drive_file(drive_service, temp_pptx, output_folder_id, filename)
                 if success:
-                    logs.append(
-                        f"✅ {name}: Uploaded successfully."
-                    )
+                    logs.append(f"✅ {name}: Uploaded successfully.")
                 else:
-                    logs.append(
-                        f"❌ {name}: Upload failed ({err})"
-                    )
+                    logs.append(f"❌ {name}: Upload failed ({err})")
 
             if os.path.exists(temp_pptx):
                 os.remove(temp_pptx)
@@ -397,7 +279,6 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
 
 
 def generate_presentations(root_path, folder_id, api_key, drive_service, save_destination, template_path, dataframe, mapping, global_theme, num_weeks):
-    # 1. Determine Output Destination (Local Only for initialization)
     if save_destination != "Google Drive":
         output_folder = os.path.join(root_path, "Finished_PPTs") if root_path else "Finished_PPTs"
         if not os.path.exists(output_folder):
@@ -406,7 +287,6 @@ def generate_presentations(root_path, folder_id, api_key, drive_service, save_de
         st.error("Drive service not authenticated. Please connect to Google Drive first.")
         return
 
-    # Get client config for parallel workers (since st.secrets isn't available in subprocesses)
     client_config = {}
     try:
         client_config = st.secrets.get("google_auth", {})
@@ -417,7 +297,6 @@ def generate_presentations(root_path, folder_id, api_key, drive_service, save_de
     status_text = st.empty()
     log_area = st.expander("Detailed Generation Log", expanded=True)
 
-    # Pre-fetch file list
     files_map = {}
     if drive_service:
         st.info("Scanning Google Drive (OAuth) sub-folders for photos...")
@@ -428,10 +307,8 @@ def generate_presentations(root_path, folder_id, api_key, drive_service, save_de
 
     files_map_lower = {k.lower(): v for k, v in files_map.items()} if files_map else {}
 
-    # Parallel Execution Setup
     stop_event = threading.Event()
 
-    # Collect tasks
     tasks = []
     for index, row in dataframe.iterrows():
         tasks.append((
@@ -444,13 +321,16 @@ def generate_presentations(root_path, folder_id, api_key, drive_service, save_de
     total_students = len(dataframe)
 
     with ThreadPoolExecutor() as executor:
-        # Map tasks to executor
         future_to_student = {executor.submit(process_single_student, *task): task[1][mapping["name"]] for task in tasks}
 
         try:
             for future in as_completed(future_to_student):
                 student_name = future_to_student[future]
-                result = future.result()
+                try:
+                    result = future.result()
+                except Exception as e:
+                    st.error(f"Critical worker failure for {student_name}: {e}")
+                    continue
 
                 completed_count += 1
                 status_text.text(f"Processed {completed_count}/{total_students}: {result['name']}...")
@@ -463,7 +343,6 @@ def generate_presentations(root_path, folder_id, api_key, drive_service, save_de
 
                 progress_bar.progress(completed_count / total_students)
 
-                # Check if user clicked STOP in the main thread
                 if st.session_state.get("stop_generation", False):
                     stop_event.set()
         except Exception as e:
@@ -494,7 +373,6 @@ def render_generation(root_path, folder_id, api_key, drive_service, save_destina
     if generate_btn:
         st.session_state.stop_generation = False
 
-        # Detailed Validation
         missing = []
         if not uploaded_template:
             missing.append("PPTX Template")
