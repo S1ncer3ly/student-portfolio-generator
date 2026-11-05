@@ -31,7 +31,11 @@ token.pickle
 secrets.toml
 
 # Logs and OS
+crash_log.txt
+app_output.log
+server_output.log
 streamlit.log
+crash_debug.log
 .DS_Store
 Thumbs.db
 
