@@ -17,6 +17,8 @@ from core.utils.google_drive import (
     upload_as_google_slides,
     delete_drive_file,
     delete_file_by_name,
+    get_slides_service,
+    insert_video_at_fixed_coords,
     clear_drive_folder
 )
 from core.theme_manager import get_theme_for_class

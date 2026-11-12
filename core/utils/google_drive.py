@@ -265,6 +265,60 @@ def delete_file_by_name(service, folder_id, file_name):
             return True, None
         return False, str(e)
 
+def get_slides_service(drive_service):
+    """Return a Google Slides service using the same credentials as the Drive service."""
+    return build('slides', 'v1', credentials=drive_service._http.credentials)
+
+
+def insert_video_at_fixed_coords(slides_service, presentation_id, slide_index, video_file_id, coords):
+    """
+    Insert a Drive video onto a slide at the given EMU coordinates.
+    coords = (left, top, width, height) in EMUs.
+    Returns (True, None) on success or (False, error_message).
+    """
+    try:
+        left, top, width, height = coords
+
+        # Get the target slide's object ID
+        presentation = slides_service.presentations().get(
+            presentationId=presentation_id
+        ).execute()
+        slides = presentation.get('slides', [])
+        if slide_index >= len(slides):
+            return False, f"Slide index {slide_index} out of range"
+        page_object_id = slides[slide_index]['objectId']
+
+        # Create the video element
+        request = {
+            'createVideo': {
+                'source': 'DRIVE',
+                'id': video_file_id,
+                'elementProperties': {
+                    'pageObjectId': page_object_id,
+                    'size': {
+                        'width':  {'magnitude': width,  'unit': 'EMU'},
+                        'height': {'magnitude': height, 'unit': 'EMU'}
+                    },
+                    'transform': {
+                        'scaleX': 1,
+                        'scaleY': 1,
+                        'translateX': left,
+                        'translateY': top,
+                        'unit': 'EMU'
+                    }
+                }
+            }
+        }
+
+        slides_service.presentations().batchUpdate(
+            presentationId=presentation_id,
+            body={'requests': [request]}
+        ).execute()
+
+        return True, None
+    except Exception as e:
+        return False, str(e)
+
 def clear_drive_folder(service, folder_id):
     """
     Deletes all files inside a specific Google Drive folder.
