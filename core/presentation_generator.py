@@ -169,10 +169,12 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
 
                 if ext == '.heic':
                     logs.append(f"⚙️ {name} W{week}: Converting HEIC to JPG...")
-                    if convert_heic_to_jpg(photo_path, temp_jpg):
+                    conversion_errors = []
+                    if convert_heic_to_jpg(photo_path, temp_jpg, conversion_errors):
                         final_photo = temp_jpg
                     else:
-                        logs.append(f"❌ {name} W{week}: Conversion failed.")
+                        detail = conversion_errors[0] if conversion_errors else "Unknown conversion error"
+                        logs.append(f"❌ {name} W{week}: Conversion failed ({detail}).")
                         final_photo = None
                 elif ext in ['.jpg', '.jpeg']:
                     final_photo = photo_path

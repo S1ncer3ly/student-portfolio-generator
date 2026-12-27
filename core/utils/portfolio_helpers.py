@@ -1,24 +1,53 @@
+import os
+from pathlib import Path
+
 import pillow_heif
-import streamlit as st
 from PIL import Image
+from PIL import ImageOps
 
 
-def convert_heic_to_jpg(heic_path, output_path):
-    """Convert a HEIC photo to JPEG for PowerPoint compatibility."""
+def convert_heic_to_jpg(heic_path, output_path, errors=None):
+    """Convert a HEIC image to a JPEG that Google Slides can use.
+
+    Phone-generated HEIC files are frequently RGBA or high-bit-depth images,
+    neither of which JPEG can save directly. The optional ``errors`` list lets
+    callers show the failure in Streamlit's main thread instead of using
+    Streamlit from a parallel generation worker.
+    """
     try:
-        heif_file = pillow_heif.read_heif(heic_path)
-        image = Image.frombytes(
-            heif_file.mode,
-            heif_file.size,
-            heif_file.data,
-            "raw",
-            heif_file.mode,
-            heif_file.stride,
-        )
-        image.save(output_path, "JPEG")
+        # Registering Pillow's HEIF opener keeps image metadata available for
+        # orientation correction and supports modern HEIC pixel formats.
+        pillow_heif.register_heif_opener()
+        with Image.open(heic_path) as source:
+            source.load()
+            image = ImageOps.exif_transpose(source)
+
+        # JPEG has no alpha channel. Blend transparent HEIC pixels onto white
+        # before saving so they display correctly in the generated Slides.
+        if image.mode in {"RGBA", "LA"}:
+            rgba_image = image.convert("RGBA")
+            jpeg_image = Image.new("RGB", rgba_image.size, "white")
+            jpeg_image.paste(rgba_image, mask=rgba_image.getchannel("A"))
+        elif image.mode == "RGB":
+            jpeg_image = image
+        else:
+            # Covers 16-bit, palette, grayscale, and CMYK HEIC variations.
+            jpeg_image = image.convert("RGB")
+
+        # Do not leave a partially written JPEG for Google Slides to consume.
+        output_path = Path(output_path)
+        temporary_path = output_path.with_name(f"{output_path.name}.tmp")
+        try:
+            jpeg_image.save(temporary_path, "JPEG", quality=95)
+            os.replace(temporary_path, output_path)
+        finally:
+            if temporary_path.exists():
+                temporary_path.unlink()
+
         return True
     except Exception as error:
-        st.error(f"Error converting {heic_path}: {error}")
+        if errors is not None:
+            errors.append(str(error))
         return False
 
 
