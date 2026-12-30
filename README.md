@@ -37,3 +37,5 @@ You can install the required dependencies using the `requirements.txt` file:
 pip install -r requirements.txt
 streamlit run app.py
 ```
+
+If generation fails, check `portfolio_generator.log`. Native crashes are recorded in `crash_faulthandler.log`. A single bad student or photo is skipped and reported in the Generation tab instead of stopping the app.

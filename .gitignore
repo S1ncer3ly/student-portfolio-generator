@@ -7,7 +7,15 @@ Week 4/
 Week 5/
 build/
 dist/
+
+# Local SSH keys (never commit)
+claude
 claude.pub
+id_rsa
+id_rsa.pub
+id_ed25519
+id_ed25519.pub
+*.pem
 
 # Templates and Generated files
 *.pptx
@@ -15,6 +23,7 @@ claude.pub
 temp_*.pptx
 temp_*.jpg
 temp_*.heic
+template.pptx
 
 # Python
 __pycache__/
@@ -27,11 +36,19 @@ ENV/
 # Secrets and Config
 credentials.json
 token.pickle
+token.json
 .env
+.env.*
 secrets.toml
+.streamlit/secrets.toml
+client_secret*.json
+service_account*.json
 
 # Logs and OS
+*.log
 crash_log.txt
+crash_faulthandler.log
+portfolio_generator.log
 app_output.log
 server_output.log
 streamlit.log
