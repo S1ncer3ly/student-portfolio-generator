@@ -25,9 +25,7 @@ from core.utils.google_drive import (
     upload_as_google_slides,
     upload_drive_file,
 )
-from core.utils.portfolio_helpers import prepare_slide_photo, replace_text_recursive
-
-PHOTO_EXTENSIONS = (".heic", ".jpg", ".jpeg", ".png")
+from core.utils.portfolio_helpers import PHOTO_EXTENSIONS, prepare_slide_photo, replace_text_recursive
 OUTPUT_ZIP_NAME = "Finished_PPTs.zip"
 
 
@@ -65,6 +63,42 @@ def find_video_file(drive_service, folder_id, student_name, pattern="_W5", folde
         return None
     except Exception:
         return None
+
+
+def find_week_photo_filename(student_name, week, root_path=None, files_map=None, files_map_lower=None):
+    """Find a weekly photo by student name. Matching is case-insensitive.
+
+    The real image format is determined later from file content, so a .jpg
+    name may still be MPO, PNG, or another container.
+    """
+    stem = f"{student_name}_W{week}"
+    candidates = [f"{stem}{ext}" for ext in PHOTO_EXTENSIONS]
+
+    if files_map is not None:
+        for expected in candidates:
+            if expected in files_map:
+                return expected
+            lowered = expected.lower()
+            if files_map_lower and lowered in files_map_lower:
+                for original in files_map:
+                    if original.lower() == lowered:
+                        return original
+        stem_lower = stem.lower()
+        for original in files_map:
+            if os.path.splitext(original)[0].lower() == stem_lower:
+                return original
+        return None
+
+    if root_path:
+        folder = os.path.join(root_path, f"Week {week}")
+        if os.path.isdir(folder):
+            wanted = {candidate.lower() for candidate in candidates}
+            stem_lower = stem.lower()
+            for filename in os.listdir(folder):
+                base, _ext = os.path.splitext(filename)
+                if filename.lower() in wanted or base.lower() == stem_lower:
+                    return filename
+    return None
 
 
 def _safe_remove(path):
@@ -157,21 +191,12 @@ def process_single_student(
             remove_photo_placeholders(slide)
 
             photo_filename = None
-            for ext in PHOTO_EXTENSIONS:
-                expected_filename = f"{name}_W{week}{ext}"
-                if drive_service:
-                    if files_map.get(expected_filename) or files_map_lower.get(expected_filename.lower()):
-                        photo_filename = expected_filename
-                        break
-                elif folder_id and api_key:
-                    if files_map.get(expected_filename) or files_map_lower.get(expected_filename.lower()):
-                        photo_filename = expected_filename
-                        break
-                elif root_path:
-                    local_path = os.path.join(root_path, f"Week {week}", expected_filename)
-                    if os.path.exists(local_path):
-                        photo_filename = expected_filename
-                        break
+            if drive_service or (folder_id and api_key):
+                photo_filename = find_week_photo_filename(
+                    name, week, files_map=files_map, files_map_lower=files_map_lower
+                )
+            elif root_path:
+                photo_filename = find_week_photo_filename(name, week, root_path=root_path)
 
             photo_path = None
             downloaded_temp = None
@@ -207,21 +232,16 @@ def process_single_student(
                 logs.append(f"❌ {name} W{week}: Not found.")
 
             if photo_path:
-                ext = os.path.splitext(photo_path)[1].lower()
                 temp_jpg = f"temp_{index}_{week}.jpg"
-
-                if ext in PHOTO_EXTENSIONS:
-                    logs.append(f"⚙️ {name} W{week}: Preparing slide photo...")
-                    conversion_errors = []
-                    if prepare_slide_photo(photo_path, temp_jpg, conversion_errors):
-                        left, top, width, height = COORD_MAP[slide_index]
-                        slide.shapes.add_picture(temp_jpg, left, top, width, height)
-                        logs.append(f"✅ {name} W{week}: Added to slide.")
-                    else:
-                        detail = conversion_errors[0] if conversion_errors else "Unknown conversion error"
-                        logs.append(f"❌ {name} W{week}: Photo preparation failed ({detail}).")
+                logs.append(f"⚙️ {name} W{week}: Preparing slide photo...")
+                conversion_errors = []
+                if prepare_slide_photo(photo_path, temp_jpg, conversion_errors):
+                    left, top, width, height = COORD_MAP[slide_index]
+                    slide.shapes.add_picture(temp_jpg, left, top, width, height)
+                    logs.append(f"✅ {name} W{week}: Added to slide.")
                 else:
-                    logs.append(f"❌ {name} W{week}: Unsupported format {ext}")
+                    detail = conversion_errors[0] if conversion_errors else "Unknown conversion error"
+                    logs.append(f"❌ {name} W{week}: Photo preparation failed ({detail}).")
 
                 _safe_remove(temp_jpg)
                 if downloaded_temp:
