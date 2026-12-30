@@ -17,6 +17,9 @@ from core.utils.google_drive import (
     get_all_photos_from_weeks,
     get_all_photos_from_weeks_oauth,
     get_drive_service,
+    resolve_google_auth_config,
+    SERVICE_ACCOUNT_QUOTA_MESSAGE,
+    is_storage_quota_error,
     get_slides_service,
     insert_video_at_fixed_coords,
     upload_as_google_slides,
@@ -180,7 +183,7 @@ def process_single_student(
                     import io
                     from googleapiclient.http import MediaIoBaseDownload
                     try:
-                        request = drive_service.files().get_media(fileId=file_id)
+                        request = drive_service.files().get_media(fileId=file_id, supportsAllDrives=True)
                         with io.FileIO(downloaded_temp, "wb") as fh:
                             downloader = MediaIoBaseDownload(fh, request)
                             done = False
@@ -273,7 +276,9 @@ def process_single_student(
                                 else:
                                     logs.append(f"❌ {name}: Week 5 video file not found (Expected {name}_W5).")
                         else:
-                            logs.append(f"❌ {name}: Failed to upload as Google Slides.")
+                            logs.append(f"❌ {name}: Failed to upload as Google Slides ({conv_id}).")
+                            if is_storage_quota_error(conv_id) or conv_id == SERVICE_ACCOUNT_QUOTA_MESSAGE:
+                                return {"name": name, "success": False, "logs": logs, "error": SERVICE_ACCOUNT_QUOTA_MESSAGE}
 
                         logs.append(f"🔍 {name}: Searching for self-reflection video {name}_S1...")
                         video_id_s1 = find_video_file(drive_service, folder_id, name, pattern="_S1", folder_name_keywords=["Self Reflection"])
@@ -300,6 +305,8 @@ def process_single_student(
                     logs.append(f"✅ {name}: Uploaded successfully.")
                 else:
                     logs.append(f"❌ {name}: Upload failed ({err})")
+                    if is_storage_quota_error(err) or err == SERVICE_ACCOUNT_QUOTA_MESSAGE:
+                        return {"name": name, "success": False, "logs": logs, "error": SERVICE_ACCOUNT_QUOTA_MESSAGE}
 
             _safe_remove(temp_pptx)
         else:
@@ -350,13 +357,10 @@ def generate_presentations(root_path, folder_id, api_key, drive_service, save_de
                 st.success(f"✅ Folder created (ID: {final_output_folder_id}).")
             else:
                 st.error("❌ Failed to create output folder.")
+                st.info("If Google Drive reported a storage quota error, choose 'Local Computer' as the save destination. Reading shared folders still works.")
                 return
 
-    client_config = {}
-    try:
-        client_config = st.secrets.get("google_auth", {})
-    except Exception:
-        pass
+    client_config = resolve_google_auth_config() or {}
 
     progress_bar = st.progress(0)
     status_text = st.empty()

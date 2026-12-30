@@ -56,12 +56,8 @@ def render_sidebar():
                 if os.path.exists("credentials.json") or has_secrets:
                     try:
                         from core.utils.google_drive import get_drive_service
-                        # Pass secrets if available, otherwise let it look for credentials.json
-                        client_config = None
-                        if has_secrets:
-                            client_config = st.secrets.get("google_auth")
-
-                        st.session_state.drive_service = get_drive_service(client_config)
+                        # Resolver order: st.secrets['google_auth'], then credentials.json.
+                        st.session_state.drive_service = get_drive_service()
                         st.success("Connected successfully!")
                     except Exception as e:
                         st.error(f"Connection failed: {e}")
