@@ -1,3 +1,4 @@
+import json
 import os
 import pickle
 import requests
@@ -8,65 +9,157 @@ from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
-# If modifying these scopes, delete the file token.json.
+# If modifying these scopes, delete the file token.pickle.
 SCOPES = ['https://www.googleapis.com/auth/drive', 'https://www.googleapis.com/auth/presentations'] # Changed to 'drive' (full access) and 'presentations' to allow uploads and video insertion
+
+CREDENTIALS_FILE = "credentials.json"
+TOKEN_FILE = "token.pickle"
+CLOUD_OAUTH_ERROR = (
+    "Interactive Google OAuth login cannot run on Streamlit Community Cloud. "
+    "Add a service-account key as st.secrets['google_auth'], or run the app locally "
+    "with an OAuth client credentials.json."
+)
+SERVICE_ACCOUNT_QUOTA_MESSAGE = (
+    "Google Drive rejected this write because the service account has no storage quota. "
+    "A service account on a personal Gmail account cannot create folders or upload files, "
+    "and personal Google accounts cannot create Shared Drives. "
+    "Choose 'Local Computer' as the save destination. Reading photos from shared folders still works."
+)
+
+
+def _plain_config(value):
+    """Convert Streamlit secrets / JSON objects into a plain dict."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError:
+            return None
+    if hasattr(value, "to_dict"):
+        try:
+            value = value.to_dict()
+        except Exception:
+            pass
+    if isinstance(value, dict):
+        return dict(value)
+    try:
+        return dict(value)
+    except Exception:
+        return None
+
+
+def _secrets_google_auth():
+    try:
+        if "google_auth" in st.secrets:
+            return _plain_config(st.secrets.get("google_auth"))
+    except Exception:
+        return None
+    return None
+
+
+def _credentials_file_config(path=CREDENTIALS_FILE):
+    if not os.path.exists(path):
+        return None
+    with open(path, "r", encoding="utf-8") as handle:
+        return _plain_config(json.load(handle))
+
+
+def resolve_google_auth_config(client_config=None):
+    """Pick Google credentials in the required order.
+
+    1. Explicit client_config, when the caller already resolved one
+    2. st.secrets['google_auth']
+    3. local credentials.json
+    """
+    explicit = _plain_config(client_config)
+    if explicit:
+        return explicit
+    secrets_config = _secrets_google_auth()
+    if secrets_config:
+        return secrets_config
+    return _credentials_file_config()
+
+
+def is_service_account_config(config):
+    config = _plain_config(config)
+    if not config:
+        return False
+    if str(config.get("type", "")).strip().lower() == "service_account":
+        return True
+    return bool(config.get("client_email") and config.get("private_key"))
+
+
+def running_on_streamlit_cloud():
+    if os.environ.get("USER") == "appuser":
+        return True
+    if os.path.exists("/mount/src"):
+        return True
+    try:
+        url = getattr(st.context, "url", "") or ""
+        if "streamlit.app" in url:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def is_storage_quota_error(error):
+    text = str(error).lower()
+    return "storagequotaexceeded" in text or "storage quota" in text
+
+
+def format_drive_write_error(error, fallback_prefix):
+    if is_storage_quota_error(error):
+        return SERVICE_ACCOUNT_QUOTA_MESSAGE
+    return f"{fallback_prefix}: {error}"
+
 
 def get_drive_service(client_config=None):
     """
-    Authenticates the user and returns a Google Drive service object.
-    If client_config is provided (as a dict), it uses that.
-    Otherwise, it looks for 'google_auth' in st.secrets or 'credentials.json' on disk.
+    Authenticates and returns a Google Drive service object.
+
+    Credential order: explicit config, then st.secrets['google_auth'], then
+    local credentials.json. Service-account configs never read or write
+    token.pickle. OAuth client configs may reuse token.pickle and, on a local
+    machine only, run InstalledAppFlow.
     """
-    creds = None
-    token_path = 'token.pickle'
+    config = resolve_google_auth_config(client_config)
+    if not config:
+        raise FileNotFoundError(
+            "Google credentials not found. Please upload credentials.json or set st.secrets['google_auth']."
+        )
 
-    # 1. Resolve configuration
-    if client_config is None:
-        # Try Streamlit secrets first
+    if is_service_account_config(config):
         try:
-            client_config = st.secrets.get("google_auth")
-        except Exception:
-            client_config = None
+            creds = service_account.Credentials.from_service_account_info(
+                config, scopes=SCOPES
+            )
+        except Exception as e:
+            raise ValueError(f"Failed to authenticate with Service Account: {e}")
+        return build("drive", "v3", credentials=creds)
 
-    # 2. Try loading existing token for OAuth (if not a service account)
-    if os.path.exists(token_path):
-        with open(token_path, 'rb') as token:
+    creds = None
+    if os.path.exists(TOKEN_FILE):
+        with open(TOKEN_FILE, "rb") as token:
             creds = pickle.load(token)
 
-    # 3. Authenticate
     if not creds or not creds.valid:
-        # Check if it's a Service Account (has client_email)
-        if client_config and "client_email" in client_config:
-            try:
-                creds = service_account.Credentials.from_service_account_info(
-                    client_config, scopes=SCOPES
-                )
-            except Exception as e:
-                raise ValueError(f"Failed to authenticate with Service Account: {e}")
-
-        # Otherwise, try OAuth flow
+        if creds and creds.expired and creds.refresh_token:
+            creds.refresh(Request())
         else:
-            if creds and creds.expired and creds.refresh_token:
-                creds.refresh(Request())
-            else:
-                if client_config:
-                    # Use the config dict directly from secrets or params
-                    flow = InstalledAppFlow.from_client_config(client_config, SCOPES)
-                elif os.path.exists('credentials.json'):
-                    # Fallback to local file
-                    flow = InstalledAppFlow.from_client_secrets_file('credentials.json', SCOPES)
-                else:
-                    raise FileNotFoundError("Google credentials not found. Please upload credentials.json or set st.secrets['google_auth'].")
+            if running_on_streamlit_cloud():
+                raise RuntimeError(CLOUD_OAUTH_ERROR)
+            flow = InstalledAppFlow.from_client_config(config, SCOPES)
+            creds = flow.run_local_server(port=0)
 
-                # IMPORTANT: run_local_server only works on local machines.
-                creds = flow.run_local_server(port=0)
+        with open(TOKEN_FILE, "wb") as token:
+            pickle.dump(creds, token)
 
-        # Save token for OAuth (Service Accounts don't need token.pickle)
-        if not (client_config and "client_email" in client_config):
-            with open(token_path, 'wb') as token:
-                pickle.dump(creds, token)
-
-    return build('drive', 'v3', credentials=creds)
+    return build("drive", "v3", credentials=creds)
 
 def list_public_folder_files(folder_id, api_key):
     url = f"https://www.googleapis.com/drive/v3/files?q='{folder_id}' in parents&key={api_key}&fields=files(id,name)&supportsAllDrives=true&includeItemsFromAllDrives=true"
@@ -146,7 +239,7 @@ def download_drive_file(service, file_id, destination_path):
     import io
     from googleapiclient.http import MediaIoBaseDownload
     try:
-        request = service.files().get_media(fileId=file_id)
+        request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
         fh = io.FileIO(destination_path, 'wb')
         downloader = MediaIoBaseDownload(fh, request)
         done = False
@@ -171,7 +264,7 @@ def create_drive_folder(service, folder_name, parent_id=None):
         folder = service.files().create(body=file_metadata, fields='id', supportsAllDrives=True).execute()
         return folder.get('id')
     except Exception as e:
-        st.error(f"Error creating folder {folder_name}: {e}")
+        st.error(format_drive_write_error(e, f"Error creating folder {folder_name}"))
         return None
 
 def upload_drive_file(service, local_path, folder_id, file_name):
@@ -192,7 +285,7 @@ def upload_drive_file(service, local_path, folder_id, file_name):
         ).execute()
         return True, file.get('id')
     except Exception as e:
-        return False, str(e)
+        return False, format_drive_write_error(e, "Upload failed")
 
 def upload_as_google_slides(service, local_path, folder_id, file_name):
     """
@@ -213,7 +306,7 @@ def upload_as_google_slides(service, local_path, folder_id, file_name):
         ).execute()
         return True, file.get('id')
     except Exception as e:
-        return False, str(e)
+        return False, format_drive_write_error(e, "Upload failed")
 
 def delete_drive_file(service, file_id):
     """

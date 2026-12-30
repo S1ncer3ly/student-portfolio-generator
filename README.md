@@ -37,3 +37,5 @@ You can install the required dependencies using the `requirements.txt` file:
 pip install -r requirements.txt
 streamlit run app.py
 ```
+
+The same `requirements.txt` is used on Streamlit Community Cloud. `pillow-heif` installs from wheels, so no `packages.txt` is required. Generation writes progress to `portfolio_generator.log` and native crash dumps to `crash_debug.log`.

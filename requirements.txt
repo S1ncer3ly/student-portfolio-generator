@@ -1,9 +1,12 @@
-streamlit
-pandas
-python-pptx
-pillow
-pillow-heif
-openpyxl
-google-auth-oauthlib
-google-auth-httplib2
-google-api-python-client
+# Pinned for Streamlit Community Cloud (default Python 3.12) and local installs.
+# pillow-heif 1.9 needs Python >= 3.11 and Pillow >= 13; Streamlit needs Pillow < 14.
+streamlit==1.69.0
+pandas>=2.2.0,<4
+python-pptx>=1.0.2,<2
+pillow>=13.0.0,<14
+pillow-heif>=1.9.0,<2
+openpyxl>=3.1.5,<4
+google-auth-oauthlib>=1.2.0,<2
+google-auth-httplib2>=0.2.0,<1
+google-api-python-client>=2.100.0,<3
+requests>=2.31.0,<3
