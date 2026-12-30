@@ -1,11 +1,14 @@
 import os
+import re
+import shutil
+import threading
+
 import pandas as pd
 import streamlit as st
 from pptx import Presentation
-from concurrent.futures import ThreadPoolExecutor, as_completed
-import threading
 
 from core.config import COORD_MAP
+from core.runtime import get_logger
 from core.utils.portfolio_helpers import convert_heic_to_jpg, replace_text_recursive
 from core.utils.google_drive import (
     get_all_photos_from_weeks,
@@ -22,6 +25,17 @@ from core.utils.google_drive import (
     clear_drive_folder
 )
 from core.theme_manager import get_theme_for_class
+
+logger = get_logger()
+
+
+def safe_presentation_filename(student_name, index):
+    """Build a filesystem-safe PPTX name from a student name."""
+    cleaned = re.sub(r"[^\w.\- ]+", "_", str(student_name).strip(), flags=re.UNICODE)
+    cleaned = cleaned.replace(" ", "_").strip("._")
+    if not cleaned:
+        cleaned = f"student_{index}"
+    return f"{cleaned}.pptx"
 
 def remove_photo_placeholders(slide):
     for shape in list(slide.shapes):
@@ -68,6 +82,7 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
     """
     logs = []
     name = str(row[mapping["name"]]).strip()
+    logger.info("Starting generation for student %s (index=%s)", name, index)
 
     try:
         if stop_event.is_set():
@@ -185,9 +200,13 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
                     final_photo = None
 
                 if final_photo:
-                    left, top, width, height = COORD_MAP[slide_index]
-                    slide.shapes.add_picture(final_photo, left, top, width, height)
-                    logs.append(f"✅ {name} W{week}: Added to slide.")
+                    try:
+                        left, top, width, height = COORD_MAP[slide_index]
+                        slide.shapes.add_picture(final_photo, left, top, width, height)
+                        logs.append(f"✅ {name} W{week}: Added to slide.")
+                    except Exception as photo_error:
+                        logger.exception("Failed to add photo for %s week %s", name, week)
+                        logs.append(f"❌ {name} W{week}: Could not add photo ({photo_error}).")
 
                 if os.path.exists(temp_jpg):
                     os.remove(temp_jpg)
@@ -195,7 +214,7 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
                     os.remove(photo_path)
 
         # SAVE AND UPLOAD
-        filename = f"{name.replace(' ', '_')}.pptx"
+        filename = safe_presentation_filename(name, index)
         temp_pptx = f"temp_{index}.pptx"
         presentation.save(temp_pptx)
 
@@ -280,16 +299,30 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
             save_path = os.path.join(output_folder, filename)
             if os.path.exists(save_path):
                 os.remove(save_path)
-            os.rename(temp_pptx, save_path)
+            shutil.move(temp_pptx, save_path)
             logs.append(f"✅ {name}: Saved locally.")
 
+        logger.info("Finished generation for student %s", name)
         return {"name": name, "success": True, "logs": logs, "error": None}
 
     except Exception as error:
+        logger.exception("Critical error while generating presentation for %s", name)
         return {"name": name, "success": False, "logs": logs + [f"💥 Critical Error - {error}"], "error": str(error)}
 
 
 def generate_presentations(root_path, folder_id, api_key, drive_service, save_destination, template_path, dataframe, mapping, global_theme, num_weeks):
+    try:
+        _generate_presentations(
+            root_path, folder_id, api_key, drive_service, save_destination,
+            template_path, dataframe, mapping, global_theme, num_weeks
+        )
+    except Exception as error:
+        logger.exception("Generation failed before or during the student loop")
+        st.error(f"Generation stopped because of an unexpected error: {error}")
+        st.info("Details were written to portfolio_generator.log.")
+
+
+def _generate_presentations(root_path, folder_id, api_key, drive_service, save_destination, template_path, dataframe, mapping, global_theme, num_weeks):
     # 1. Determine Output Destination
     if save_destination != "Google Drive":
         output_folder = os.path.join(root_path, "Finished_PPTs") if root_path else "Finished_PPTs"
@@ -358,40 +391,58 @@ def generate_presentations(root_path, folder_id, api_key, drive_service, save_de
         ))
 
     completed_count = 0
+    success_count = 0
+    failed_count = 0
     total_students = len(dataframe)
+    logger.info("Starting generation for %s students", total_students)
 
-    with ThreadPoolExecutor() as executor:
-        future_to_student = {executor.submit(process_single_student, *task): task[1][mapping["name"]] for task in tasks}
+    # Sequential generation keeps peak memory bounded and avoids native HEIC
+    # decoder crashes that can kill the whole Streamlit process when photos
+    # are decoded on many threads at once.
+    for task in tasks:
+        student_name = str(task[1][mapping["name"]])
+        if st.session_state.get("stop_generation", False):
+            stop_event.set()
 
         try:
-            for future in as_completed(future_to_student):
-                student_name = future_to_student[future]
-                try:
-                    result = future.result()
-                except Exception as e:
-                    st.error(f"Critical worker failure for {student_name}: {e}")
-                    continue
-
-                completed_count += 1
-                status_text.text(f"Processed {completed_count}/{total_students}: {result['name']}...")
-
-                for log in result['logs']:
-                    log_area.write(log)
-
-                if not result['success']:
-                    st.error(f"Error for {result['name']}: {result['error']}")
-
-                progress_bar.progress(completed_count / total_students)
-
-                if st.session_state.get("stop_generation", False):
-                    stop_event.set()
+            result = process_single_student(*task)
         except Exception as e:
-            st.error(f"Parallel execution error: {e}")
+            logger.exception("Unhandled error while generating %s", student_name)
+            result = {
+                "name": student_name,
+                "success": False,
+                "logs": [f"💥 Critical Error - {e}"],
+                "error": str(e),
+            }
+
+        completed_count += 1
+        status_text.text(f"Processed {completed_count}/{total_students}: {result['name']}...")
+
+        for log in result["logs"]:
+            log_area.write(log)
+            logger.info("%s", log)
+
+        if result["success"]:
+            success_count += 1
+        else:
+            failed_count += 1
+            st.error(f"Skipped {result['name']}: {result['error']}")
+
+        if total_students:
+            progress_bar.progress(completed_count / total_students)
+
+        if stop_event.is_set():
+            break
 
     if not st.session_state.get("stop_generation", False):
-        status_text.success(f"🎉 Done! {total_students} presentations created.")
+        status_text.success(
+            f"🎉 Done! {success_count} presentations created"
+            + (f", {failed_count} skipped." if failed_count else ".")
+        )
+        logger.info("Generation complete: %s succeeded, %s skipped", success_count, failed_count)
     else:
         status_text.info("Generation process was stopped.")
+        logger.info("Generation stopped by user after %s students", completed_count)
 
 def render_generation(root_path, folder_id, api_key, drive_service, save_destination, uploaded_template, uploaded_data, dataframe, mapping, global_theme, num_weeks):
     st.subheader("Step 3: Generation")
@@ -420,7 +471,12 @@ def render_generation(root_path, folder_id, api_key, drive_service, save_destina
 
     if generate_btn:
         st.session_state.stop_generation = False
-        generate_presentations(root_path, folder_id, api_key, drive_service, save_destination, template_path, dataframe, mapping, global_theme, num_weeks)
+        try:
+            generate_presentations(root_path, folder_id, api_key, drive_service, save_destination, template_path, dataframe, mapping, global_theme, num_weeks)
+        except Exception as error:
+            logger.exception("Generate button handler failed")
+            st.error(f"Generation failed: {error}")
+            st.info("Details were written to portfolio_generator.log.")
 
     if clean_btn:
         if save_destination == "Google Drive":

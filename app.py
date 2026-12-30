@@ -1,3 +1,7 @@
+from core.runtime import configure_runtime
+
+configure_runtime()
+
 import streamlit as st
 import os
 import pandas as pd

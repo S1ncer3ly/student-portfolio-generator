@@ -13,6 +13,11 @@ def resolve_path(relative_path):
     return str(base_path / relative_path)
 
 if __name__ == "__main__":
+    try:
+        from core.runtime import configure_runtime
+        configure_runtime()
+    except Exception:
+        pass
     # The app file we want to run
     app_path = resolve_path("app.py")
 
