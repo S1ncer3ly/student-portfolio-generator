@@ -33,7 +33,7 @@ def render_data_import():
             dataframe = load_student_data(uploaded_data)
             if dataframe is not None:
                 st.write("### Preview of Student Data")
-                st.dataframe(dataframe, use_container_width=True)
+                st.dataframe(dataframe, width="stretch")
                 st.divider()
                 st.write("### Column Mapping")
                 first_column, second_column = st.columns(2)
@@ -59,7 +59,7 @@ def render_data_import():
         edited_df = st.data_editor(
             default_data,
             num_rows="dynamic",
-            use_container_width=True,
+            width="stretch",
             key="manual_entry_editor"
         )
 
@@ -75,6 +75,6 @@ def render_data_import():
                 "theme": None # Explicitly set to None so automatic lookup is triggered
             }
             st.write("### Data Preview")
-            st.dataframe(dataframe, use_container_width=True)
+            st.dataframe(dataframe, width="stretch")
 
     return uploaded_data, dataframe, mapping

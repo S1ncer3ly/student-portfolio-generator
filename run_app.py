@@ -3,6 +3,8 @@ import sys
 import subprocess
 from pathlib import Path
 
+from core.runtime import configure_runtime
+
 def resolve_path(relative_path):
     """ Get absolute path to resource, works for dev and for PyInstaller """
     try:
@@ -13,6 +15,7 @@ def resolve_path(relative_path):
     return str(base_path / relative_path)
 
 if __name__ == "__main__":
+    configure_runtime()
     # The app file we want to run
     app_path = resolve_path("app.py")
 

@@ -2,11 +2,14 @@ import streamlit as st
 import os
 import pandas as pd
 
+from core.runtime import configure_runtime, logger
 from core.config import GLOBAL_THEME_DEFAULT, PAGE_ICON, PAGE_TITLE
 from core.data_import import render_data_import
 from core.photo_checker import render_photo_check
 from core.presentation_generator import render_generation
 from core.theme_manager import load_themes, save_themes
+
+configure_runtime()
 
 
 def render_sidebar():
@@ -112,4 +115,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        logger.exception("Unhandled error in Streamlit script")
+        st.error("The app hit an unexpected error. Details were written to portfolio_generator.log.")
+        raise

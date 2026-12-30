@@ -7,14 +7,24 @@ Week 4/
 Week 5/
 build/
 dist/
+
+# SSH keys and local credentials
+claude
 claude.pub
+credentials.json
+token.pickle
+token.json
+*.pickle
+.env
+secrets.toml
+.streamlit/secrets.toml
 
 # Templates and Generated files
 *.pptx
 !Video Template hackathon 3.pptx
-temp_*.pptx
-temp_*.jpg
-temp_*.heic
+template.pptx
+temp_*
+Finished_PPTs.zip
 
 # Python
 __pycache__/
@@ -24,18 +34,14 @@ __pycache__/
 venv/
 ENV/
 
-# Secrets and Config
-credentials.json
-token.pickle
-.env
-secrets.toml
-
 # Logs and OS
+*.log
 crash_log.txt
+crash_debug.log
 app_output.log
 server_output.log
 streamlit.log
-crash_debug.log
+portfolio_generator.log
 .DS_Store
 Thumbs.db
 

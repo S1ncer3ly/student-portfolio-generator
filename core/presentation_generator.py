@@ -1,27 +1,32 @@
+import gc
 import os
+import zipfile
+
 import pandas as pd
 import streamlit as st
 from pptx import Presentation
-from concurrent.futures import ThreadPoolExecutor, as_completed
-import threading
 
 from core.config import COORD_MAP
-from core.utils.portfolio_helpers import convert_heic_to_jpg, replace_text_recursive
+from core.runtime import log_memory, logger, release_memory
+from core.theme_manager import get_theme_for_class
 from core.utils.google_drive import (
+    clear_drive_folder,
+    create_drive_folder,
+    delete_file_by_name,
+    download_public_file,
     get_all_photos_from_weeks,
     get_all_photos_from_weeks_oauth,
-    download_public_file,
     get_drive_service,
-    create_drive_folder,
-    upload_drive_file,
-    upload_as_google_slides,
-    delete_drive_file,
-    delete_file_by_name,
     get_slides_service,
     insert_video_at_fixed_coords,
-    clear_drive_folder
+    upload_as_google_slides,
+    upload_drive_file,
 )
-from core.theme_manager import get_theme_for_class
+from core.utils.portfolio_helpers import prepare_slide_photo, replace_text_recursive
+
+PHOTO_EXTENSIONS = (".heic", ".jpg", ".jpeg", ".png")
+OUTPUT_ZIP_NAME = "Finished_PPTs.zip"
+
 
 def remove_photo_placeholders(slide):
     for shape in list(slide.shapes):
@@ -29,25 +34,22 @@ def remove_photo_placeholders(slide):
             element = shape._element
             element.getparent().remove(element)
 
+
 def find_video_file(drive_service, folder_id, student_name, pattern="_W5", folder_name_keywords=["Week 5", "Week5"]):
     """
     Searches for a video file in a specific folder with a given pattern.
     Returns the file_id if found, else None.
     """
     try:
-        # 1. Find the target folder
         query = f"'{folder_id}' in parents and ({' or '.join([f'name contains \"{kw}\"' for kw in folder_name_keywords])}) and mimeType='application/vnd.google-apps.folder' and trashed = false"
         results = drive_service.files().list(q=query, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute()
         folders = results.get('files', [])
 
-        target_folder_id = None
         if folders:
             target_folder_id = folders[0]['id']
         else:
-            # Fallback: search in the root folder_id provided
             target_folder_id = folder_id
 
-        # 2. Find the video file
         video_query = f"'{target_folder_id}' in parents and name contains '{student_name}{pattern}' and trashed = false"
         results = drive_service.files().list(q=video_query, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute()
         files = results.get('files', [])
@@ -58,39 +60,76 @@ def find_video_file(drive_service, folder_id, student_name, pattern="_W5", folde
                 return file['id']
 
         return None
-    except Exception as e:
+    except Exception:
         return None
 
-def process_single_student(index, row, mapping, root_path, folder_id, api_key, save_destination, global_theme, template_path, files_map, files_map_lower, stop_event, num_weeks, client_config, output_folder_id):
+
+def _safe_remove(path):
+    try:
+        if path and os.path.exists(path):
+            os.remove(path)
+    except OSError as error:
+        logger.warning("Could not remove %s: %s", path, error)
+
+
+def _local_output_folder(root_path):
+    return os.path.join(root_path, "Finished_PPTs") if root_path else "Finished_PPTs"
+
+
+def _zip_finished_presentations(output_folder, zip_path):
+    """Write a zip on disk, adding one PPTX at a time so the archive is never built in RAM."""
+    tmp_zip = f"{zip_path}.tmp"
+    _safe_remove(tmp_zip)
+    with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for filename in sorted(os.listdir(output_folder)):
+            if not filename.lower().endswith(".pptx"):
+                continue
+            archive.write(os.path.join(output_folder, filename), arcname=filename)
+    os.replace(tmp_zip, zip_path)
+    return zip_path
+
+
+def process_single_student(
+    index,
+    row,
+    mapping,
+    root_path,
+    folder_id,
+    api_key,
+    save_destination,
+    global_theme,
+    template_path,
+    files_map,
+    files_map_lower,
+    stop_event,
+    num_weeks,
+    client_config,
+    output_folder_id,
+    drive_service=None,
+):
     """
-    Worker function to generate a single student's presentation.
+    Generate one student's presentation, write it to disk, and release image memory.
     Returns a dictionary with the result and logs.
     """
     logs = []
     name = str(row[mapping["name"]]).strip()
+    presentation = None
+    temp_pptx = f"temp_{index}.pptx"
 
     try:
-        if stop_event.is_set():
+        if stop_event is not None and stop_event.is_set():
             return {"name": name, "success": False, "logs": ["🛑 Stopped by user."], "error": "Stopped"}
 
-        # Setup Drive Service if needed
-        drive_service = None
-        if folder_id:
-            if not api_key:
-                try:
-                    drive_service = get_drive_service(client_config)
-                except Exception as e:
-                    return {"name": name, "success": False, "logs": [f"❌ Drive Auth failed: {e}"], "error": str(e)}
+        if folder_id and not api_key and drive_service is None:
+            try:
+                drive_service = get_drive_service(client_config)
+            except Exception as e:
+                return {"name": name, "success": False, "logs": [f"❌ Drive Auth failed: {e}"], "error": str(e)}
 
-        # Template and text replacement
         presentation = Presentation(template_path)
         student_class = str(row[mapping["class"]])
         section = str(row[mapping["section"]])
 
-        # Theme mapping:
-        # 1. Check if a specific theme is provided in the data column
-        # 2. Otherwise, lookup theme based on class from theme_manager
-        # 3. Fallback to global_theme
         theme_column = mapping["theme"]
         if theme_column and pd.notna(row[theme_column]):
             theme = str(row[theme_column])
@@ -107,7 +146,7 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
         replace_text_recursive(presentation.slides[1].shapes, replacements)
 
         for week in range(1, num_weeks + 1):
-            if stop_event.is_set():
+            if stop_event is not None and stop_event.is_set():
                 return {"name": name, "success": False, "logs": ["🛑 Stopped by user."], "error": "Stopped"}
 
             slide_index = week + 2
@@ -115,7 +154,7 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
             remove_photo_placeholders(slide)
 
             photo_filename = None
-            for ext in ['.heic', '.jpg', '.jpeg', '.png']:
+            for ext in PHOTO_EXTENSIONS:
                 expected_filename = f"{name}_W{week}{ext}"
                 if drive_service:
                     if files_map.get(expected_filename) or files_map_lower.get(expected_filename.lower()):
@@ -132,30 +171,31 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
                         break
 
             photo_path = None
+            downloaded_temp = None
             if photo_filename:
                 if drive_service:
                     file_id = files_map.get(photo_filename) or files_map_lower.get(photo_filename.lower())
-                    temp_file = f"temp_{index}_{week}_{photo_filename}"
+                    downloaded_temp = f"temp_{index}_{week}_{photo_filename}"
                     logs.append(f"⏳ {name} W{week}: Downloading (OAuth)...")
                     import io
                     from googleapiclient.http import MediaIoBaseDownload
                     try:
                         request = drive_service.files().get_media(fileId=file_id)
-                        with io.FileIO(temp_file, 'wb') as fh:
+                        with io.FileIO(downloaded_temp, "wb") as fh:
                             downloader = MediaIoBaseDownload(fh, request)
                             done = False
                             while not done:
                                 _, done = downloader.next_chunk()
-                        photo_path = temp_file
+                        photo_path = downloaded_temp
                     except Exception as e:
                         logs.append(f"❌ {name} W{week}: OAuth Download failed ({e})")
                 elif folder_id and api_key:
                     file_id = files_map.get(photo_filename) or files_map_lower.get(photo_filename.lower())
-                    temp_file = f"temp_{index}_{week}_{photo_filename}"
+                    downloaded_temp = f"temp_{index}_{week}_{photo_filename}"
                     logs.append(f"⏳ {name} W{week}: Downloading (API Key)...")
-                    success, error = download_public_file(file_id, api_key, temp_file)
+                    success, error = download_public_file(file_id, api_key, downloaded_temp)
                     if success:
-                        photo_path = temp_file
+                        photo_path = downloaded_temp
                     else:
                         logs.append(f"❌ {name} W{week}: Download failed ({error})")
                 elif root_path:
@@ -167,37 +207,28 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
                 ext = os.path.splitext(photo_path)[1].lower()
                 temp_jpg = f"temp_{index}_{week}.jpg"
 
-                if ext == '.heic':
-                    logs.append(f"⚙️ {name} W{week}: Converting HEIC to JPG...")
+                if ext in PHOTO_EXTENSIONS:
+                    logs.append(f"⚙️ {name} W{week}: Preparing slide photo...")
                     conversion_errors = []
-                    if convert_heic_to_jpg(photo_path, temp_jpg, conversion_errors):
-                        final_photo = temp_jpg
+                    if prepare_slide_photo(photo_path, temp_jpg, conversion_errors):
+                        left, top, width, height = COORD_MAP[slide_index]
+                        slide.shapes.add_picture(temp_jpg, left, top, width, height)
+                        logs.append(f"✅ {name} W{week}: Added to slide.")
                     else:
                         detail = conversion_errors[0] if conversion_errors else "Unknown conversion error"
-                        logs.append(f"❌ {name} W{week}: Conversion failed ({detail}).")
-                        final_photo = None
-                elif ext in ['.jpg', '.jpeg']:
-                    final_photo = photo_path
-                elif ext == '.png':
-                    final_photo = photo_path
+                        logs.append(f"❌ {name} W{week}: Photo preparation failed ({detail}).")
                 else:
                     logs.append(f"❌ {name} W{week}: Unsupported format {ext}")
-                    final_photo = None
 
-                if final_photo:
-                    left, top, width, height = COORD_MAP[slide_index]
-                    slide.shapes.add_picture(final_photo, left, top, width, height)
-                    logs.append(f"✅ {name} W{week}: Added to slide.")
+                _safe_remove(temp_jpg)
+                if downloaded_temp:
+                    _safe_remove(downloaded_temp)
+                release_memory()
 
-                if os.path.exists(temp_jpg):
-                    os.remove(temp_jpg)
-                if photo_path.startswith("temp_") and os.path.exists(photo_path):
-                    os.remove(photo_path)
-
-        # SAVE AND UPLOAD
         filename = f"{name.replace(' ', '_')}.pptx"
-        temp_pptx = f"temp_{index}.pptx"
         presentation.save(temp_pptx)
+        presentation = None
+        release_memory()
 
         if save_destination == "Google Drive":
             if not drive_service:
@@ -206,7 +237,6 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
             logs.append(f"📤 {name}: Uploading to Drive...")
 
             if output_folder_id:
-                # Remove existing files with the same name to avoid duplicates
                 delete_file_by_name(drive_service, output_folder_id, filename)
 
                 try:
@@ -214,7 +244,7 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
                 except (ValueError, TypeError):
                     n_weeks = num_weeks
 
-                if 'n_weeks' in locals() and n_weeks in [4, 5]:
+                if n_weeks in [4, 5]:
                     logs.append(f"🎥 {name}: Processing special studio additions... (num_weeks={n_weeks})")
 
                     try:
@@ -262,6 +292,7 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
 
                     except Exception as ve:
                         logs.append(f"💥 {name}: Video insertion error - {ve}")
+                        logger.exception("Video insertion failed for %s", name)
 
             else:
                 success, err = upload_drive_file(drive_service, temp_pptx, output_folder_id, filename)
@@ -270,52 +301,49 @@ def process_single_student(index, row, mapping, root_path, folder_id, api_key, s
                 else:
                     logs.append(f"❌ {name}: Upload failed ({err})")
 
-            if os.path.exists(temp_pptx):
-                os.remove(temp_pptx)
+            _safe_remove(temp_pptx)
         else:
-            output_folder = os.path.join(root_path, "Finished_PPTs") if root_path else "Finished_PPTs"
-            if not os.path.exists(output_folder):
-                os.makedirs(output_folder, exist_ok=True)
+            output_folder = _local_output_folder(root_path)
+            os.makedirs(output_folder, exist_ok=True)
 
             save_path = os.path.join(output_folder, filename)
             if os.path.exists(save_path):
                 os.remove(save_path)
-            os.rename(temp_pptx, save_path)
+            os.replace(temp_pptx, save_path)
             logs.append(f"✅ {name}: Saved locally.")
 
+        logger.info("Finished student %s", name)
         return {"name": name, "success": True, "logs": logs, "error": None}
 
     except Exception as error:
+        logger.exception("Generation failed for %s", name)
         return {"name": name, "success": False, "logs": logs + [f"💥 Critical Error - {error}"], "error": str(error)}
+    finally:
+        presentation = None
+        _safe_remove(temp_pptx)
+        release_memory()
 
 
 def generate_presentations(root_path, folder_id, api_key, drive_service, save_destination, template_path, dataframe, mapping, global_theme, num_weeks):
-    # 1. Determine Output Destination
     if save_destination != "Google Drive":
-        output_folder = os.path.join(root_path, "Finished_PPTs") if root_path else "Finished_PPTs"
-        if not os.path.exists(output_folder):
-            os.makedirs(output_folder, exist_ok=True)
+        output_folder = _local_output_folder(root_path)
+        os.makedirs(output_folder, exist_ok=True)
     elif not drive_service:
         st.error("Drive service not authenticated. Please connect to Google Drive first.")
         return
 
-    # --- STRICT FOLDER MANAGEMENT ---
     final_output_folder_id = None
     if save_destination == "Google Drive":
         st.info("⚙️ Synchronizing 'Finished_PPTs' folder...")
-        # 1. Try to find the folder
         query = f"name = 'Finished_PPTs' and '{folder_id}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
         results = drive_service.files().list(q=query, fields="files(id)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute()
         folders = results.get('files', [])
 
         if folders:
-            # Use the first one found
             final_output_folder_id = folders[0]['id']
             st.info(f"Found existing folder (ID: {final_output_folder_id}).")
-            # Removed: clear_drive_folder(drive_service, final_output_folder_id)
             st.success("✅ Folder linked successfully.")
         else:
-            # Create a brand new one
             st.info("Creating new 'Finished_PPTs' folder...")
             final_output_folder_id = create_drive_folder(drive_service, "Finished_PPTs", folder_id)
             if final_output_folder_id:
@@ -323,9 +351,7 @@ def generate_presentations(root_path, folder_id, api_key, drive_service, save_de
             else:
                 st.error("❌ Failed to create output folder.")
                 return
-    # --------------------------------
 
-    # Get client config for parallel workers
     client_config = {}
     try:
         client_config = st.secrets.get("google_auth", {})
@@ -346,52 +372,91 @@ def generate_presentations(root_path, folder_id, api_key, drive_service, save_de
 
     files_map_lower = {k.lower(): v for k, v in files_map.items()} if files_map else {}
 
-    stop_event = threading.Event()
-
-    tasks = []
-    for index, row in dataframe.iterrows():
-        tasks.append((
-            index, row, mapping, root_path, folder_id, api_key,
-            save_destination, global_theme, template_path,
-            files_map, files_map_lower, stop_event, num_weeks, client_config,
-            final_output_folder_id # Pass the fixed folder ID to workers
-        ))
-
-    completed_count = 0
     total_students = len(dataframe)
+    completed_count = 0
+    failed_students = []
+    log_memory(f"Starting generation for {total_students} students")
 
-    with ThreadPoolExecutor() as executor:
-        future_to_student = {executor.submit(process_single_student, *task): task[1][mapping["name"]] for task in tasks}
+    # One student at a time: Community Cloud memory is too small to decode a
+    # whole class of iPhone photos and 10 MB templates in parallel.
+    for index, row in dataframe.iterrows():
+        if st.session_state.get("stop_generation", False):
+            break
+
+        student_name = str(row[mapping["name"]]).strip()
+        status_text.text(f"Processing {completed_count + 1}/{total_students}: {student_name}...")
+        log_memory(f"Generating {student_name}")
 
         try:
-            for future in as_completed(future_to_student):
-                student_name = future_to_student[future]
-                try:
-                    result = future.result()
-                except Exception as e:
-                    st.error(f"Critical worker failure for {student_name}: {e}")
-                    continue
+            result = process_single_student(
+                index,
+                row,
+                mapping,
+                root_path,
+                folder_id,
+                api_key,
+                save_destination,
+                global_theme,
+                template_path,
+                files_map,
+                files_map_lower,
+                None,
+                num_weeks,
+                client_config,
+                final_output_folder_id,
+                drive_service,
+            )
+        except Exception as error:
+            logger.exception("Unhandled error while generating %s", student_name)
+            result = {
+                "name": student_name,
+                "success": False,
+                "logs": [f"💥 Critical Error - {error}"],
+                "error": str(error),
+            }
 
-                completed_count += 1
-                status_text.text(f"Processed {completed_count}/{total_students}: {result['name']}...")
+        completed_count += 1
+        for log in result["logs"]:
+            log_area.write(log)
+            logger.info(log)
 
-                for log in result['logs']:
-                    log_area.write(log)
+        if not result["success"]:
+            failed_students.append(result["name"])
+            st.error(f"Skipped {result['name']}: {result['error']}")
 
-                if not result['success']:
-                    st.error(f"Error for {result['name']}: {result['error']}")
+        progress_bar.progress(completed_count / total_students if total_students else 1.0)
+        release_memory()
 
-                progress_bar.progress(completed_count / total_students)
+    if save_destination != "Google Drive":
+        output_folder = _local_output_folder(root_path)
+        zip_path = os.path.join(output_folder, OUTPUT_ZIP_NAME)
+        try:
+            _zip_finished_presentations(output_folder, zip_path)
+            st.session_state.generated_zip_path = zip_path
+            log_memory(f"Wrote download zip {zip_path}")
+        except Exception as error:
+            logger.exception("Could not build download zip")
+            st.warning(f"Presentations were saved, but the download zip could not be created: {error}")
 
-                if st.session_state.get("stop_generation", False):
-                    stop_event.set()
-        except Exception as e:
-            st.error(f"Parallel execution error: {e}")
-
-    if not st.session_state.get("stop_generation", False):
-        status_text.success(f"🎉 Done! {total_students} presentations created.")
-    else:
+    succeeded = completed_count - len(failed_students)
+    if st.session_state.get("stop_generation", False):
         status_text.info("Generation process was stopped.")
+    elif failed_students:
+        status_text.warning(
+            f"Finished with issues: {succeeded} succeeded, {len(failed_students)} skipped."
+        )
+        st.error("Skipped students: " + ", ".join(failed_students))
+    else:
+        status_text.success(f"🎉 Done! {succeeded} presentations created.")
+    log_memory("Generation run complete")
+
+
+def _download_generated_zip():
+    zip_path = st.session_state.get("generated_zip_path")
+    if not zip_path or not os.path.exists(zip_path):
+        raise FileNotFoundError("No generated zip is available yet.")
+    return open(zip_path, "rb")
+
 
 def render_generation(root_path, folder_id, api_key, drive_service, save_destination, uploaded_template, uploaded_data, dataframe, mapping, global_theme, num_weeks):
     st.subheader("Step 3: Generation")
@@ -408,19 +473,32 @@ def render_generation(root_path, folder_id, api_key, drive_service, save_destina
     with open(template_path, "wb") as f:
         f.write(uploaded_template.getbuffer())
 
-    # --- Action Buttons Row ---
     col1, col2, col3 = st.columns(3)
 
     with col1:
-        generate_btn = st.button("🚀 Generate Presentations", use_container_width=True)
+        generate_btn = st.button("🚀 Generate Presentations", width="stretch")
     with col2:
-        clean_btn = st.button("🧹 Clean Folder", use_container_width=True)
+        clean_btn = st.button("🧹 Clean Folder", width="stretch")
     with col3:
-        stop_btn = st.button("🛑 Stop Generation", use_container_width=True)
+        stop_btn = st.button("🛑 Stop Generation", width="stretch")
 
     if generate_btn:
         st.session_state.stop_generation = False
-        generate_presentations(root_path, folder_id, api_key, drive_service, save_destination, template_path, dataframe, mapping, global_theme, num_weeks)
+        try:
+            generate_presentations(root_path, folder_id, api_key, drive_service, save_destination, template_path, dataframe, mapping, global_theme, num_weeks)
+        except Exception as error:
+            logger.exception("Generation run failed")
+            st.error(f"Generation stopped because of an unexpected error: {error}")
+
+    zip_path = st.session_state.get("generated_zip_path")
+    if save_destination != "Google Drive" and zip_path and os.path.exists(zip_path):
+        st.download_button(
+            label="📥 Download Finished Presentations (ZIP)",
+            data=_download_generated_zip,
+            file_name=OUTPUT_ZIP_NAME,
+            mime="application/zip",
+            width="stretch",
+        )
 
     if clean_btn:
         if save_destination == "Google Drive":
@@ -438,15 +516,16 @@ def render_generation(root_path, folder_id, api_key, drive_service, save_destina
                 else:
                     st.warning("No 'Finished_PPTs' folder found to clean.")
         else:
-            output_folder = os.path.join(root_path, "Finished_PPTs") if root_path else "Finished_PPTs"
+            output_folder = _local_output_folder(root_path)
             if os.path.exists(output_folder):
                 import shutil
                 shutil.rmtree(output_folder)
                 os.makedirs(output_folder, exist_ok=True)
+                st.session_state.generated_zip_path = None
                 st.success(f"✅ Local folder {output_folder} cleaned.")
             else:
                 st.warning("No local 'Finished_PPTs' folder found to clean.")
 
     if stop_btn:
         st.session_state.stop_generation = True
-        st.warning("Stopping generation... Please wait for current workers to finish.")
+        st.warning("Stopping generation... Please wait for the current student to finish.")
